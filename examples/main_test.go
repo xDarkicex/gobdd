@@ -11,7 +11,7 @@ import (
 
 func newExampleBDD(t *testing.T) *gobdd.BDD {
 	t.Helper()
-	pool, err := memory.NewPool(memory.DefaultConfig())
+	pool, err := memory.NewPool(memory.DefaultConfig(), 64)
 	if err != nil {
 		t.Fatal(err)
 	}

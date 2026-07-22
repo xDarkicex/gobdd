@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	pool, err := memory.NewPool(memory.DefaultConfig())
+	pool, err := memory.NewPool(memory.DefaultConfig(), 64)
 	if err != nil {
 		panic(err)
 	}

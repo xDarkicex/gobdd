@@ -10,7 +10,7 @@ import (
 
 func newBDD(t *testing.T, vars int) *BDD {
 	t.Helper()
-	pool, err := memory.NewPool(memory.DefaultConfig())
+	pool, err := memory.NewPool(memory.DefaultConfig(), 64)
 	if err != nil {
 		t.Fatalf("pool: %v", err)
 	}
