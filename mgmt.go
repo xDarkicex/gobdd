@@ -1,6 +1,8 @@
 package gobdd
 
 import (
+	"math/bits"
+
 	"github.com/xDarkicex/memory"
 )
 
@@ -14,6 +16,7 @@ func (b *BDD) Done() {
 	b.level2var = nil
 	b.uniq = nil
 	b.cache = nil
+	b.pairs = nil
 	b.refCount = nil
 }
 
@@ -61,32 +64,20 @@ func (b *BDD) ExtVarNum(n int32) int32 {
 }
 
 // SetCacheRatio sets the operator cache size relative to the node table.
-// The cache is resized to len(nodes) * ratio, clamped to [1024, 262144].
-// Matches buddy bdd_setcacheratio (bddop.c:276). CC=4.
+// The size is len(nodes) * ratio, clamped to [1024, 262144] and rounded up
+// to a power of two.
 func (b *BDD) SetCacheRatio(ratio int) {
 	if b.cache == nil {
 		return
 	}
-	size := len(b.nodes) * ratio
-	if size < 1024 {
-		size = 1024
+	const minSize, maxSize = 1024, 262144
+	size := minSize
+	if ratio > maxSize/len(b.nodes) {
+		size = maxSize
+	} else if ratio > 0 {
+		size = max(minSize, len(b.nodes)*ratio)
 	}
-	if size > 262144 {
-		size = 262144
-	}
-	buckets := memory.MustPoolSlice[cacheEntry](b.pool, size)
-	buckets = buckets[:size]
-	mask := uint32(1)
-	for mask < uint32(size) {
-		mask <<= 1
-	}
-	// Use power-of-two size closest to requested size.
-	pow2 := 1
-	for pow2 < size {
-		pow2 <<= 1
-	}
-	buckets = buckets[:pow2]
-	b.cache.buckets = buckets
+	pow2 := 1 << bits.Len(uint(size-1))
+	b.cache.buckets = make([]cacheEntry, pow2)
 	b.cache.mask = uint32(pow2 - 1)
-	b.cache.size = 0
 }

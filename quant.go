@@ -1,77 +1,37 @@
 package gobdd
 
-import "github.com/xDarkicex/memory"
-
-type quantMode int32
-
-const (
-	quantExist  quantMode = 0
-	quantForAll quantMode = 1
-	quantUnique quantMode = 2
-)
-
 type varsetIndex struct {
-	set    []int32
-	id     int32
-	last   int32
-	signed bool
+	polarity []int8
+	last     int32
 }
 
-func (b *BDD) newVarsetIndex(varset NodeID, signed bool) *varsetIndex {
-	vs := &varsetIndex{
-		set:    memory.MustPoolSlice[int32](b.pool, int(b.varCnt)),
-		id:     1,
-		signed: signed,
-	}
-	vs.set = vs.set[:b.varCnt]
-	for i := range vs.set {
-		vs.set[i] = 0
-	}
-	if varset.isTerm() {
-		return vs
-	}
-	if !signed {
-		vs.last = b.nodes[varset].level
-		for n := varset; !n.isTerm(); n = NodeID(b.nodes[n].hi) {
-			vs.set[b.nodes[n].level] = vs.id
-		}
-	} else {
-		vs.last = b.nodes[varset].level
-		for n := varset; !n.isTerm(); {
-			if b.nodes[n].lo == int32(falseIdx) {
-				vs.set[b.nodes[n].level] = vs.id
-				n = NodeID(b.nodes[n].hi)
-			} else {
-				vs.set[b.nodes[n].level] = -vs.id
-				n = NodeID(b.nodes[n].lo)
-			}
+func (b *BDD) newVarsetIndex(cube NodeID, signed bool) varsetIndex {
+	vs := varsetIndex{polarity: make([]int8, b.varCnt), last: -1}
+	for !cube.isTerm() {
+		n := b.nodes[cube]
+		vs.last = n.level
+		if signed && n.lo != int32(False) {
+			vs.polarity[n.level] = -1
+			cube = NodeID(n.lo)
+		} else {
+			vs.polarity[n.level] = 1
+			cube = NodeID(n.hi)
 		}
 	}
 	return vs
 }
 
-func (vs *varsetIndex) inSet(level int32) bool {
-	if level > vs.last {
-		return false
+func (vs varsetIndex) nextLevels() []int32 {
+	// A skipped quantified variable has equal cofactors, whose XOR is False.
+	next := make([]int32, vs.last+1)
+	level := vs.last
+	for i := vs.last; i >= 0; i-- {
+		if vs.polarity[i] != 0 {
+			level = i
+		}
+		next[i] = level
 	}
-	if vs.signed {
-		return vs.set[level] == vs.id || vs.set[level] == -vs.id
-	}
-	return vs.set[level] == vs.id
-}
-
-func (vs *varsetIndex) polarity(level int32) int32 {
-	if level > vs.last {
-		return 0
-	}
-	val := vs.set[level]
-	if val == vs.id {
-		return 1
-	}
-	if val == -vs.id {
-		return -1
-	}
-	return 0
+	return next
 }
 
 func (b *BDD) SatOne(f NodeID) NodeID {
@@ -98,70 +58,90 @@ func (b *BDD) RestrictBDD(f, c NodeID) NodeID {
 	if c.isTerm() {
 		return f
 	}
-	vs := b.newVarsetIndex(c, true)
-	return b.restrictRec(f, vs)
+	return b.restrictRec(f, b.newVarsetIndex(c, true), make(map[NodeID]NodeID))
 }
 
-func (b *BDD) restrictRec(f NodeID, vs *varsetIndex) NodeID {
+func (b *BDD) restrictRec(f NodeID, vs varsetIndex, memo map[NodeID]NodeID) NodeID {
 	if f.isTerm() || b.nodes[f].level > vs.last {
 		return f
 	}
-	level := b.nodes[f].level
-	n := b.nodes[f]
-	if vs.inSet(level) {
-		if vs.polarity(level) > 0 {
-			return b.restrictRec(NodeID(n.hi), vs)
-		}
-		return b.restrictRec(NodeID(n.lo), vs)
+	if r, ok := memo[f]; ok {
+		return r
 	}
-	lo := b.restrictRec(NodeID(n.lo), vs)
-	hi := b.restrictRec(NodeID(n.hi), vs)
-	return b.unique(level, int32(lo), int32(hi))
+	n := b.nodes[f]
+	var r NodeID
+	switch vs.polarity[n.level] {
+	case 1:
+		r = b.restrictRec(NodeID(n.hi), vs, memo)
+	case -1:
+		r = b.restrictRec(NodeID(n.lo), vs, memo)
+	default:
+		lo := b.restrictRec(NodeID(n.lo), vs, memo)
+		hi := b.restrictRec(NodeID(n.hi), vs, memo)
+		r = b.unique(n.level, int32(lo), int32(hi))
+	}
+	memo[f] = r
+	return r
 }
 
 func (b *BDD) ExistSet(f, varset NodeID) NodeID {
 	if varset.isTerm() {
 		return f
 	}
-	vs := b.newVarsetIndex(varset, false)
-	return b.quantRec(f, quantExist, vs)
+	return b.quantRec(f, 0, b.newVarsetIndex(varset, false), b.Or, nil, make(map[NodeID]NodeID))
 }
 
 func (b *BDD) ForAllSet(f, varset NodeID) NodeID {
 	if varset.isTerm() {
 		return f
 	}
-	vs := b.newVarsetIndex(varset, false)
-	return b.quantRec(f, quantForAll, vs)
+	return b.quantRec(f, 0, b.newVarsetIndex(varset, false), b.And, nil, make(map[NodeID]NodeID))
 }
 
-func (b *BDD) quantRec(f NodeID, mode quantMode, vs *varsetIndex) NodeID {
+func (b *BDD) quantifyVars(f NodeID, vars []int32, combine func(NodeID, NodeID) NodeID) NodeID {
+	if len(vars) == 0 || f.isTerm() {
+		return f
+	}
+	vs := varsetIndex{polarity: make([]int8, b.varCnt), last: -1}
+	for _, v := range vars {
+		if level := b.levelOf(v); level >= 0 {
+			vs.polarity[level] = 1
+			vs.last = max(vs.last, level)
+		}
+	}
+	return b.quantRec(f, 0, vs, combine, nil, make(map[NodeID]NodeID))
+}
+
+func (b *BDD) quantRec(f NodeID, from int32, vs varsetIndex, combine func(NodeID, NodeID) NodeID, next []int32, memo map[NodeID]NodeID) NodeID {
+	if int(from) < len(next) && b.nodeLevel(f) > next[from] {
+		return False
+	}
 	if f.isTerm() || b.nodes[f].level > vs.last {
 		return f
 	}
-	level := b.nodes[f].level
-	n := b.nodes[f]
-	lo := b.quantRec(NodeID(n.lo), mode, vs)
-	hi := b.quantRec(NodeID(n.hi), mode, vs)
-	if vs.inSet(level) {
-		switch mode {
-		case quantExist:
-			return b.Or(lo, hi)
-		case quantForAll:
-			return b.And(lo, hi)
-		case quantUnique:
-			return b.Xor(lo, hi)
-		}
+	if r, ok := memo[f]; ok {
+		return r
 	}
-	return b.unique(level, int32(lo), int32(hi))
+	n := b.nodes[f]
+	lo := b.quantRec(NodeID(n.lo), n.level+1, vs, combine, next, memo)
+	hi := b.quantRec(NodeID(n.hi), n.level+1, vs, combine, next, memo)
+	var r NodeID
+	if vs.polarity[n.level] != 0 {
+		r = combine(lo, hi)
+	} else {
+		r = b.unique(n.level, int32(lo), int32(hi))
+	}
+	memo[f] = r
+	return r
 }
 
+// Unique XORs f over all assignments to the variables in varset.
 func (b *BDD) Unique(f, varset NodeID) NodeID {
 	if varset.isTerm() {
 		return f
 	}
 	vs := b.newVarsetIndex(varset, false)
-	return b.quantRec(f, quantUnique, vs)
+	return b.quantRec(f, 0, vs, b.Xor, vs.nextLevels(), make(map[NodeID]NodeID))
 }
 
 func (b *BDD) AppUni(l, r NodeID, varset NodeID, op OpCode) NodeID {

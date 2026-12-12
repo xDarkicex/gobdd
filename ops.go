@@ -6,9 +6,9 @@ import (
 	"github.com/xDarkicex/memory"
 )
 
-func (b *BDD) Nithvar(v int32) NodeID { return b.Not(b.Var(v)) }
-func (b *BDD) Diff(f, g NodeID) NodeID { return b.And(f, b.Not(g)) }
-func (b *BDD) Less(f, g NodeID) NodeID { return b.And(b.Not(f), g) }
+func (b *BDD) Nithvar(v int32) NodeID    { return b.Not(b.Var(v)) }
+func (b *BDD) Diff(f, g NodeID) NodeID   { return b.And(f, b.Not(g)) }
+func (b *BDD) Less(f, g NodeID) NodeID   { return b.And(b.Not(f), g) }
 func (b *BDD) InvImp(f, g NodeID) NodeID { return b.Or(f, g) }
 
 // Constrain returns the generalized cofactor of f with respect to c.
@@ -28,45 +28,32 @@ func (b *BDD) Constrain(f, c NodeID) NodeID {
 	if r, ok := b.cache.get(opConstrain.cacheKey(), int32(f), int32(c)); ok {
 		return NodeID(r)
 	}
+	r := b.constrainStep(f, c)
+	b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
+	return r
+}
 
+func (b *BDD) constrainStep(f, c NodeID) NodeID {
 	nf := b.nodes[f]
 	nc := b.nodes[c]
 
 	if nc.level < nf.level {
-		r := b.Constrain(f, b.cofactor(c, nc.level, true))
-		b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
-		return r
+		return b.Constrain(f, b.cofactor(c, nc.level, true))
 	}
 	if nf.level < nc.level {
 		lo := b.Constrain(NodeID(nf.lo), c)
 		hi := b.Constrain(NodeID(nf.hi), c)
-		if lo == hi {
-			b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(lo))
-			return lo
-		}
-		r := b.unique(nf.level, int32(lo), int32(hi))
-		b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
-		return r
+		return b.unique(nf.level, int32(lo), int32(hi))
 	}
 	if nc.lo == int32(falseIdx) {
-		r := b.Constrain(NodeID(nf.hi), NodeID(nc.hi))
-		b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
-		return r
+		return b.Constrain(NodeID(nf.hi), NodeID(nc.hi))
 	}
 	if nc.hi == int32(falseIdx) {
-		r := b.Constrain(NodeID(nf.lo), NodeID(nc.lo))
-		b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
-		return r
+		return b.Constrain(NodeID(nf.lo), NodeID(nc.lo))
 	}
 	lo := b.Constrain(NodeID(nf.lo), NodeID(nc.lo))
 	hi := b.Constrain(NodeID(nf.hi), NodeID(nc.hi))
-	if lo == hi {
-		b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(lo))
-		return lo
-	}
-	r := b.unique(nf.level, int32(lo), int32(hi))
-	b.cache.put(opConstrain.cacheKey(), int32(f), int32(c), int32(r))
-	return r
+	return b.unique(nf.level, int32(lo), int32(hi))
 }
 
 func (b *BDD) Simplify(f, d NodeID) NodeID {
@@ -134,30 +121,24 @@ func (b *BDD) RelProdBDD(f, g NodeID, varset NodeID) NodeID {
 	return b.AppExBDD(f, g, opAnd, varset)
 }
 
+var binaryOps = [...]func(*BDD, NodeID, NodeID) NodeID{
+	opAnd:    (*BDD).And,
+	opXor:    (*BDD).Xor,
+	opOr:     (*BDD).Or,
+	opNand:   (*BDD).Nand,
+	opNor:    (*BDD).Nor,
+	opImp:    (*BDD).Implies,
+	opBiimp:  (*BDD).Equiv,
+	opDiff:   (*BDD).Diff,
+	opLess:   (*BDD).Less,
+	opInvImp: (*BDD).InvImp,
+}
+
 func (b *BDD) Apply(f, g NodeID, op OpCode) NodeID {
-	switch op {
-	case opAnd:
-		return b.And(f, g)
-	case opXor:
-		return b.Xor(f, g)
-	case opOr:
-		return b.Or(f, g)
-	case opNand:
-		return b.Nand(f, g)
-	case opNor:
-		return b.Nor(f, g)
-	case opImp:
-		return b.Implies(f, g)
-	case opBiimp:
-		return b.Equiv(f, g)
-	case opDiff:
-		return b.Diff(f, g)
-	case opLess:
-		return b.Less(f, g)
-	case opInvImp:
-		return b.InvImp(f, g)
+	if op < 0 || int(op) >= len(binaryOps) {
+		return falseIdx
 	}
-	return falseIdx
+	return binaryOps[op](b, f, g)
 }
 
 // IBuildCube builds a cube from an integer bitmask.
@@ -231,5 +212,6 @@ func (b *BDD) SatCountLnSet(f NodeID, vars []int32) float64 {
 }
 
 func (c OpCode) cacheKey() int32 {
-	return 1000 + int32(c)
+	// ITE uses a nonnegative NodeID in the first slot.
+	return ^int32(c)
 }

@@ -2,6 +2,7 @@ package gobdd
 
 import (
 	"math/bits"
+	"weak"
 
 	"github.com/xDarkicex/memory"
 )
@@ -15,6 +16,7 @@ type BDD struct {
 	pool      *memory.Pool
 	uniq      *uniqTable
 	cache     *opCache
+	pairs     []weak.Pointer[Pair]
 	refCount  []int32 // external reference count per node (nil until first AddRef)
 }
 
@@ -66,6 +68,13 @@ func (b *BDD) varOf(level int32) int32 {
 		return -1
 	}
 	return b.level2var[level]
+}
+
+func (b *BDD) nodeLevel(f NodeID) int32 {
+	if f.isTerm() {
+		return b.varCnt
+	}
+	return b.nodes[f].level
 }
 
 // Accessors matching buddy bdd_var / bdd_low / bdd_high.
@@ -127,35 +136,37 @@ func (b *BDD) Var(v int32) NodeID {
 	return b.unique(b.var2level[v], int32(falseIdx), int32(trueIdx))
 }
 
-func (b *BDD) Not(f NodeID) NodeID          { return b.ITE(f, falseIdx, trueIdx) }
-func (b *BDD) And(f, g NodeID) NodeID        { return b.ITE(f, g, falseIdx) }
-func (b *BDD) Or(f, g NodeID) NodeID         { return b.ITE(f, trueIdx, g) }
-func (b *BDD) Implies(f, g NodeID) NodeID    { return b.ITE(f, g, trueIdx) }
-func (b *BDD) Xor(f, g NodeID) NodeID        { return b.ITE(f, b.Not(g), g) }
-func (b *BDD) Equiv(f, g NodeID) NodeID      { return b.ITE(f, g, b.Not(g)) }
-func (b *BDD) Nand(f, g NodeID) NodeID       { return b.Not(b.And(f, g)) }
-func (b *BDD) Nor(f, g NodeID) NodeID        { return b.Not(b.Or(f, g)) }
+func (b *BDD) Not(f NodeID) NodeID        { return b.ITE(f, falseIdx, trueIdx) }
+func (b *BDD) And(f, g NodeID) NodeID     { return b.ITE(f, g, falseIdx) }
+func (b *BDD) Or(f, g NodeID) NodeID      { return b.ITE(f, trueIdx, g) }
+func (b *BDD) Implies(f, g NodeID) NodeID { return b.ITE(f, g, trueIdx) }
+func (b *BDD) Xor(f, g NodeID) NodeID     { return b.ITE(f, b.Not(g), g) }
+func (b *BDD) Equiv(f, g NodeID) NodeID   { return b.ITE(f, g, b.Not(g)) }
+func (b *BDD) Nand(f, g NodeID) NodeID    { return b.Not(b.And(f, g)) }
+func (b *BDD) Nor(f, g NodeID) NodeID     { return b.Not(b.Or(f, g)) }
 
 // --- Restrict, Exists, ForAll, Compose ---
 
 func (b *BDD) Restrict(f NodeID, v int32, value bool) NodeID {
-	vl := b.levelOf(v)
-	if f.isTerm() {
+	return b.restrictMemo(f, b.levelOf(v), value, make(map[NodeID]NodeID))
+}
+
+func (b *BDD) restrictMemo(f NodeID, level int32, value bool, memo map[NodeID]NodeID) NodeID {
+	if f.isTerm() || b.nodes[f].level > level {
 		return f
 	}
 	n := b.nodes[f]
-	if n.level > vl {
-		return f
+	if n.level == level {
+		return b.cofactor(f, level, value)
 	}
-	if n.level == vl {
-		if value {
-			return NodeID(n.hi)
-		}
-		return NodeID(n.lo)
+	if r, ok := memo[f]; ok {
+		return r
 	}
-	lo := b.Restrict(NodeID(n.lo), v, value)
-	hi := b.Restrict(NodeID(n.hi), v, value)
-	return b.unique(n.level, int32(lo), int32(hi))
+	lo := b.restrictMemo(NodeID(n.lo), level, value, memo)
+	hi := b.restrictMemo(NodeID(n.hi), level, value, memo)
+	r := b.unique(n.level, int32(lo), int32(hi))
+	memo[f] = r
+	return r
 }
 
 func (b *BDD) Exists(f NodeID, v int32) NodeID {
@@ -163,11 +174,7 @@ func (b *BDD) Exists(f NodeID, v int32) NodeID {
 }
 
 func (b *BDD) ExistsAll(f NodeID, vars []int32) NodeID {
-	r := f
-	for _, v := range vars {
-		r = b.Exists(r, v)
-	}
-	return r
+	return b.quantifyVars(f, vars, b.Or)
 }
 
 func (b *BDD) ForAll(f NodeID, v int32) NodeID {
@@ -175,28 +182,31 @@ func (b *BDD) ForAll(f NodeID, v int32) NodeID {
 }
 
 func (b *BDD) ForAllVars(f NodeID, vars []int32) NodeID {
-	r := f
-	for _, v := range vars {
-		r = b.ForAll(r, v)
-	}
-	return r
+	return b.quantifyVars(f, vars, b.And)
 }
 
 func (b *BDD) Compose(f NodeID, v int32, g NodeID) NodeID {
-	vl := b.levelOf(v)
-	if f.isTerm() {
+	return b.composeMemo(f, b.levelOf(v), g, make(map[NodeID]NodeID))
+}
+
+func (b *BDD) composeMemo(f NodeID, level int32, g NodeID, memo map[NodeID]NodeID) NodeID {
+	if f.isTerm() || b.nodes[f].level > level {
 		return f
+	}
+	if r, ok := memo[f]; ok {
+		return r
 	}
 	n := b.nodes[f]
-	if n.level > vl {
-		return f
+	lo, hi := NodeID(n.lo), NodeID(n.hi)
+	condition := g
+	if n.level < level {
+		condition = b.Var(b.level2var[n.level])
+		lo = b.composeMemo(lo, level, g, memo)
+		hi = b.composeMemo(hi, level, g, memo)
 	}
-	if n.level == vl {
-		return b.ITE(g, NodeID(n.hi), NodeID(n.lo))
-	}
-	lo := b.Compose(NodeID(n.lo), v, g)
-	hi := b.Compose(NodeID(n.hi), v, g)
-	return b.unique(n.level, int32(lo), int32(hi))
+	r := b.ITE(condition, hi, lo)
+	memo[f] = r
+	return r
 }
 
 // --- Support, Satisfy ---
@@ -398,15 +408,30 @@ func (u *uniqTable) get(v, lo, hi int32) (int32, bool) {
 
 func (u *uniqTable) put(v, lo, hi, id int32) {
 	if u.size >= len(u.buckets)/2 {
-		return
+		u.grow()
 	}
-	h := uniqHash(v, lo, hi)
-	idx := h & u.mask
+	u.insert(uniqEntry{v: v, lo: lo, hi: hi, id: id, ok: true})
+	u.size++
+}
+
+func (u *uniqTable) grow() {
+	old := u.buckets
+	// Reclaimed by Go after rehashing. The pool holds allocations until Reset.
+	u.buckets = make([]uniqEntry, len(old)*2)
+	u.mask = uint32(len(u.buckets) - 1)
+	for _, entry := range old {
+		if entry.ok {
+			u.insert(entry)
+		}
+	}
+}
+
+func (u *uniqTable) insert(entry uniqEntry) {
+	idx := uniqHash(entry.v, entry.lo, entry.hi) & u.mask
 	for u.buckets[idx].ok {
 		idx = (idx + 1) & u.mask
 	}
-	u.buckets[idx] = uniqEntry{v: v, lo: lo, hi: hi, id: id, ok: true}
-	u.size++
+	u.buckets[idx] = entry
 }
 
 func uniqHash(v, lo, hi int32) uint32 {
@@ -422,7 +447,6 @@ func uniqHash(v, lo, hi int32) uint32 {
 type opCache struct {
 	buckets []cacheEntry
 	mask    uint32
-	size    int
 }
 
 type cacheEntry struct {
@@ -441,31 +465,16 @@ func newOpCache(pool *memory.Pool) *opCache {
 }
 
 func (c *opCache) get(f, g, h int32) (int32, bool) {
-	hash := cacheHash(f, g, h)
-	idx := hash & c.mask
-	for {
-		e := &c.buckets[idx]
-		if !e.ok {
-			return 0, false
-		}
-		if e.f == f && e.g == g && e.h == h {
-			return e.r, true
-		}
-		idx = (idx + 1) & c.mask
+	e := &c.buckets[cacheHash(f, g, h)&c.mask]
+	if e.ok && e.f == f && e.g == g && e.h == h {
+		return e.r, true
 	}
+	return 0, false
 }
 
 func (c *opCache) put(f, g, h, r int32) {
-	if c.size >= len(c.buckets)/2 {
-		return
-	}
-	hash := cacheHash(f, g, h)
-	idx := hash & c.mask
-	for c.buckets[idx].ok {
-		idx = (idx + 1) & c.mask
-	}
+	idx := cacheHash(f, g, h) & c.mask
 	c.buckets[idx] = cacheEntry{f: f, g: g, h: h, r: r, ok: true}
-	c.size++
 }
 
 func cacheHash(f, g, h int32) uint32 {

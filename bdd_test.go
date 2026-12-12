@@ -679,10 +679,9 @@ func TestSwapVar(t *testing.T) {
 	bb := b.Var(1)
 	f := b.And(a, b.Not(bb)) // x0 ∧ ¬x1
 
-	// After swapping 0 and 1, the formula should be equivalent to x1 ∧ ¬x0
-	// But sat count should be preserved
+	// Swapping the order preserves the function on the remapped handle.
 	before := b.SatisfyCount(f)
-	b.SwapVar(0, 1)
+	f = b.SwapVar(0, 1)(f)
 	after := b.SatisfyCount(f)
 	if before != after {
 		t.Errorf("SwapVar: sat count changed from %d to %d", before, after)
@@ -1081,10 +1080,10 @@ func TestAppUni(t *testing.T) {
 	if r2 != b.And(a, bb) {
 		t.Errorf("AppUni with empty set = Apply: r2=%d And=%d", r2, b.And(a, bb))
 	}
-	// Terminal shortcut: OR with True and unique quant = True
+	// OR with True has two satisfying assignments for the quantified variable.
 	r3 := b.AppUni(a, trueIdx, varset, opOr)
-	if r3 != trueIdx {
-		t.Error("AppUni(a,True,{0},OR) = True")
+	if r3 != falseIdx {
+		t.Error("AppUni(a,True,{0},OR) = False")
 	}
 }
 
@@ -1095,9 +1094,8 @@ func TestPairSetVar(t *testing.T) {
 	p := b.NewPair()
 	p.SetVar(0, 2)
 	c := b.Var(2)
-	level := b.var2level[0]
-	if p.result[level] != c {
-		t.Error("SetVar: result[level] should be Var(2)")
+	if p.result[0] != c {
+		t.Error("SetVar: result[0] should be Var(2)")
 	}
 }
 
@@ -1107,8 +1105,7 @@ func TestPairReset(t *testing.T) {
 	a := b.Var(0)
 	p.Set(0, b.Var(2))
 	p.Reset()
-	level := b.var2level[0]
-	if p.result[level] != a {
+	if p.result[0] != a {
 		t.Error("Reset: result should be back to Var(0)")
 	}
 }
@@ -1264,10 +1261,10 @@ func TestSaveLoadPreservesOrder(t *testing.T) {
 	var buf strings.Builder
 	b.Save(&buf, f)
 	loaded, _ := b.Load(strings.NewReader(buf.String()))
-		if b.SatisfyCount(b.Xor(loaded, f)) != 0 {
-			t.Error("loaded BDD not equivalent to original")
-		}
+	if b.SatisfyCount(b.Xor(loaded, f)) != 0 {
+		t.Error("loaded BDD not equivalent to original")
 	}
+}
 
 func TestIBuildCube(t *testing.T) {
 	b := newBDD(t, 4)
@@ -1494,15 +1491,15 @@ func TestPairSetVars(t *testing.T) {
 	newVars := []int32{3, 4, 2}
 	p.SetVars(oldVars, newVars, 3)
 	// Var 0 → Var 3
-	if p.result[b.var2level[0]] != b.Var(3) {
+	if p.result[0] != b.Var(3) {
 		t.Error("SetVars: var 0 should map to var 3")
 	}
 	// Var 1 → Var 4
-	if p.result[b.var2level[1]] != b.Var(4) {
+	if p.result[1] != b.Var(4) {
 		t.Error("SetVars: var 1 should map to var 4")
 	}
 	// Var 2 → Var 2 (identity)
-	if p.result[b.var2level[2]] != b.Var(2) {
+	if p.result[2] != b.Var(2) {
 		t.Error("SetVars: var 2 should stay var 2")
 	}
 }

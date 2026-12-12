@@ -75,14 +75,7 @@ func (b *BDD) satOneSetRec(f, varset NodeID) NodeID {
 	if f.isTerm() && varset.isTerm() {
 		return f
 	}
-	nfVar := b.varCnt
-	if !f.isTerm() {
-		nfVar = b.nodes[f].level
-	}
-	nvVar := b.varCnt
-	if !varset.isTerm() {
-		nvVar = b.nodes[varset].level
-	}
+	nfVar, nvVar := b.nodeLevel(f), b.nodeLevel(varset)
 	if nfVar < nvVar {
 		if b.nodes[f].lo == int32(falseIdx) {
 			res := b.satOneSetRec(NodeID(b.nodes[f].hi), varset)

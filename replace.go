@@ -1,35 +1,34 @@
 package gobdd
 
-import "github.com/xDarkicex/memory"
+import (
+	"slices"
+	"weak"
+)
 
 type Pair struct {
-	result []NodeID
-	last   int32
-	id     int32
+	result []NodeID // indexed by variable, independent of its current level
 	bdd    *BDD
 }
 
 func (b *BDD) NewPair() *Pair {
-	result := memory.MustPoolSlice[NodeID](b.pool, int(b.varCnt))
-	result = result[:b.varCnt]
-	for i := range result {
-		result[i] = b.Var(int32(i))
+	p := &Pair{result: make([]NodeID, b.varCnt), bdd: b}
+	p.Reset()
+	// Reordering updates live pairs. Dropped pairs can still be collected.
+	if len(b.pairs) == cap(b.pairs) {
+		b.pairs = slices.Grow(b.pairs, 1)
+		b.pairs = slices.DeleteFunc(b.pairs, func(p weak.Pointer[Pair]) bool { return p.Value() == nil })
 	}
-	return &Pair{result: result, bdd: b, last: -1}
+	b.pairs = append(b.pairs, weak.Make(p))
+	return p
 }
 
 func (p *Pair) Set(oldVar int32, newVal NodeID) {
 	if oldVar >= 0 && int(oldVar) < len(p.result) {
-		level := p.bdd.var2level[oldVar]
-		p.result[level] = newVal
-		if level > p.last {
-			p.last = level
-		}
+		p.result[oldVar] = newVal
 	}
 }
 
 func (p *Pair) SetVar(oldVar, newVar int32) { p.Set(oldVar, p.bdd.Var(newVar)) }
-
 
 // SetVars sets multiple variable-to-variable mappings.
 // oldVars and newVars are variable indices.
@@ -41,10 +40,9 @@ func (p *Pair) SetVars(oldVars, newVars []int32, n int) {
 }
 
 func (p *Pair) Reset() {
-	for i := int32(0); i < p.bdd.varCnt; i++ {
-		p.result[i] = p.bdd.Var(i)
+	for i := range p.result {
+		p.result[i] = p.bdd.Var(int32(i))
 	}
-	p.last = 0
 }
 
 func (p *Pair) SetAll(oldVars []int32, newVals []NodeID, n int) {
@@ -53,38 +51,39 @@ func (p *Pair) SetAll(oldVars []int32, newVals []NodeID, n int) {
 	}
 }
 
-func (b *BDD) SwapVar(v1, v2 int32) func(oldIdx NodeID) NodeID {
-	if v1 > v2 {
-		v1, v2 = v2, v1
-	}
-	remap := b.swapLevels(b.var2level[v1], b.var2level[v2])
-	return func(oldIdx NodeID) NodeID { return NodeID(remap(int32(oldIdx))) }
+// Replace simultaneously substitutes the BDDs in p for their corresponding variables.
+func (b *BDD) Replace(f NodeID, p *Pair) NodeID {
+	return b.replaceMemo(f, p, make(map[NodeID]NodeID))
 }
 
-func (b *BDD) Replace(f NodeID, p *Pair) NodeID {
+func (b *BDD) replaceMemo(f NodeID, p *Pair, memo map[NodeID]NodeID) NodeID {
 	if f.isTerm() {
 		return f
 	}
+	if r, ok := memo[f]; ok {
+		return r
+	}
 	n := b.nodes[f]
-	lo := b.Replace(NodeID(n.lo), p)
-	hi := b.Replace(NodeID(n.hi), p)
+	lo := b.replaceMemo(NodeID(n.lo), p, memo)
+	hi := b.replaceMemo(NodeID(n.hi), p, memo)
 	varIdx := b.level2var[n.level]
-	newVar := p.result[varIdx]
-	if newVar != b.Var(varIdx) {
-		return b.Compose(b.unique(n.level, int32(lo), int32(hi)), varIdx, newVar)
+	var condition NodeID
+	if int(varIdx) < len(p.result) {
+		condition = p.result[varIdx]
+	} else {
+		condition = b.Var(varIdx)
 	}
-	if lo != NodeID(n.lo) || hi != NodeID(n.hi) {
-		return b.unique(n.level, int32(lo), int32(hi))
-	}
-	return f
+	r := b.ITE(condition, hi, lo)
+	memo[f] = r
+	return r
 }
 
+// VecCompose applies the pair's substitutions in variable index order.
 func (b *BDD) VecCompose(f NodeID, p *Pair) NodeID {
-	r := f
-	for v := int32(0); v < b.varCnt; v++ {
-		if p.result[v] != b.Var(v) {
-			r = b.Compose(r, v, p.result[v])
+	for v, condition := range p.result[:min(len(p.result), int(b.varCnt))] {
+		if condition != b.Var(int32(v)) {
+			f = b.Compose(f, int32(v), condition)
 		}
 	}
-	return r
+	return f
 }

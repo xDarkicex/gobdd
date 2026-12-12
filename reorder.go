@@ -1,12 +1,17 @@
 package gobdd
 
-import "github.com/xDarkicex/memory"
+// SwapVar exchanges adjacent variables in the current ordering. The returned
+// function translates node handles from before the swap to their new handles.
+func (bd *BDD) SwapVar(v1, v2 int32) func(oldIdx NodeID) NodeID {
+	remap := bd.swapLevels(bd.levelOf(v1), bd.levelOf(v2))
+	return func(oldIdx NodeID) NodeID { return NodeID(remap(int32(oldIdx))) }
+}
 
 func (bd *BDD) Sift() {
 	for v := int32(0); v < bd.varCnt; v++ {
 		origLevel := bd.var2level[v]
 		for pos := origLevel; pos > 0; pos-- {
-			bd.swapLevels(pos - 1, pos)
+			bd.swapLevels(pos-1, pos)
 		}
 		bestPos := int32(0)
 		bestSize := len(bd.nodes)
@@ -18,7 +23,7 @@ func (bd *BDD) Sift() {
 			}
 		}
 		for pos := bd.varCnt - 1; pos > bestPos; pos-- {
-			bd.swapLevels(pos - 1, pos)
+			bd.swapLevels(pos-1, pos)
 		}
 	}
 }
@@ -36,41 +41,36 @@ func (bd *BDD) swapLevels(l1, l2 int32) func(oldIdx int32) int32 {
 	bd.level2var[l2] = v1
 	bd.var2level[v1] = l2
 	bd.var2level[v2] = l1
-	for i := range bd.uniq.buckets {
-		bd.uniq.buckets[i].ok = false
-	}
+
+	clear(bd.uniq.buckets)
 	bd.uniq.size = 0
+	clear(bd.cache.buckets)
+	remap := bd.rebuildAfterSwap(l1, l2)
+	bd.applyRemap(remap)
+	bd.remapPairs(remap)
+	return remap
+}
+
+func (bd *BDD) rebuildAfterSwap(l1, l2 int32) func(int32) int32 {
 	oldNodes := bd.nodes
-	newCap := len(oldNodes) + 64
-	newNodes := memory.MustPoolSlice[bddNode](bd.pool, newCap)
-	newNodes = newNodes[:2]
-	newNodes[0] = oldNodes[0]
-	newNodes[1] = oldNodes[1]
-	bd.nodes = newNodes
-	remap := memory.MustPoolSlice[int32](bd.pool, len(oldNodes))
-	remap = remap[:len(oldNodes)]
-	for i := range remap {
-		remap[i] = -1
-	}
-	remap[0] = 0
-	remap[1] = 1
-	for level := bd.varCnt - 1; level >= 0; level-- {
-		for oldIdx := int32(2); oldIdx < int32(len(oldNodes)); oldIdx++ {
-			if oldNodes[oldIdx].level == level {
-				lo := remap[oldNodes[oldIdx].lo]
-				hi := remap[oldNodes[oldIdx].hi]
-				newIdx := bd.addNode(level, lo, hi)
-				remap[oldIdx] = newIdx
-			}
+	bd.nodes = make([]bddNode, 2, len(oldNodes))
+	copy(bd.nodes, oldNodes[:2])
+	remap := make([]int32, len(oldNodes))
+	remap[True] = int32(True)
+	// Old children have smaller IDs than their parents.
+	for i, n := range oldNodes[2:] {
+		lo, hi := remap[n.lo], remap[n.hi]
+		switch n.level {
+		case l1:
+			// The moved-down variable can now follow a child.
+			condition := bd.Var(bd.level2var[l2])
+			remap[i+2] = int32(bd.ITE(condition, NodeID(hi), NodeID(lo)))
+		case l2:
+			remap[i+2] = int32(bd.unique(l1, lo, hi))
+		default:
+			remap[i+2] = int32(bd.unique(n.level, lo, hi))
 		}
 	}
-	// Auto-remap externally referenced nodes.
-	bd.applyRemap(func(oldIdx int32) int32 {
-		if oldIdx >= 0 && int(oldIdx) < len(remap) {
-			return remap[oldIdx]
-		}
-		return oldIdx
-	})
 	return func(oldIdx int32) int32 {
 		if oldIdx >= 0 && int(oldIdx) < len(remap) {
 			return remap[oldIdx]
@@ -79,14 +79,18 @@ func (bd *BDD) swapLevels(l1, l2 int32) func(oldIdx int32) int32 {
 	}
 }
 
-func (bd *BDD) addNode(level, lo, hi int32) int32 {
-	if lo == hi {
-		return lo
+func (bd *BDD) remapPairs(remap func(int32) int32) {
+	live := bd.pairs[:0]
+	for _, pointer := range bd.pairs {
+		if p := pointer.Value(); p != nil {
+			for i, result := range p.result {
+				p.result[i] = NodeID(remap(int32(result)))
+			}
+			live = append(live, pointer)
+		}
 	}
-	idx := int32(len(bd.nodes))
-	bd.nodes = append(bd.nodes, bddNode{level: level, lo: lo, hi: hi})
-	bd.uniq.put(level, lo, hi, idx)
-	return idx
+	clear(bd.pairs[len(live):])
+	bd.pairs = live
 }
 
 func (b *BDD) Stats() Stats {

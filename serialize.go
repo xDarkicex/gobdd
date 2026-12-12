@@ -11,7 +11,6 @@ import (
 // Terminals are written as "0 0 <value>\n".
 // Non-terminals write the node count, variable ordering, then each node
 // in DFS post-order (children before parent).
-// CC=5.
 func (b *BDD) Save(w io.Writer, f NodeID) error {
 	if f.isTerm() {
 		_, err := fmt.Fprintf(w, "0 0 %d\n", int32(f))
@@ -31,7 +30,14 @@ func (b *BDD) Save(w io.Writer, f NodeID) error {
 		return err
 	}
 
-	// Write variable ordering (var2level for each variable).
+	if err := b.saveOrder(w); err != nil {
+		return err
+	}
+	clear(seen)
+	return b.saveRec(w, f, seen)
+}
+
+func (b *BDD) saveOrder(w io.Writer) error {
 	for i := int32(0); i < b.varCnt; i++ {
 		if _, err := fmt.Fprintf(w, "%d", b.var2level[i]); err != nil {
 			return err
@@ -42,15 +48,8 @@ func (b *BDD) Save(w io.Writer, f NodeID) error {
 			}
 		}
 	}
-	if _, err := fmt.Fprint(w, "\n"); err != nil {
-		return err
-	}
-
-	// Clear marks for the actual save walk.
-	for i := range seen {
-		seen[i] = false
-	}
-	return b.saveRec(w, f, seen)
+	_, err := fmt.Fprint(w, "\n")
+	return err
 }
 
 // countNodes counts reachable non-terminal nodes. CC=3.
@@ -151,7 +150,6 @@ func (b *BDD) loadNodes(r io.Reader, nodeCount int32) (NodeID, error) {
 	}
 	return root, nil
 }
-
 
 type loadHash struct {
 	table []lhEntry
